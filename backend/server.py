@@ -109,12 +109,19 @@ def build_sales_invoice_pdf(order: dict, invoice_number: str) -> bytes:
 
     order_id = str(order.get("_id", ""))
     order_date = str(order.get("created_at", ""))
-    payment_status = order.get("payment_status")
+    
+    payment_status = (order.get("payment_status") or "").strip().lower()
+    payment_method = (order.get("payment_method") or "").strip().lower()
 
-    if payment_status == "paid" or order.get("status") == "paid":
+    if payment_status == "paid":
         payment_label = "Paid"
-    elif order.get("payment_utr"):
+
+    elif payment_status in ("verification_pending", "pending_verification"):
         payment_label = "Verification Pending"
+
+    elif payment_method in ("cod", "cash_on_delivery"):
+        payment_label = "Cash on Delivery"
+
     else:
         payment_label = "Payment Pending"
 
