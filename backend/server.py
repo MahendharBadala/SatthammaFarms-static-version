@@ -2731,6 +2731,16 @@ async def admin_update_order_status(
         status_changed = await session.with_transaction(
             transaction_callback
         )
+    # Generate Sales Invoice after successful order confirmation.
+    if status_changed and payload.status == "confirmed":
+        try:
+            await create_and_store_sales_invoice(oidv)
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "Sales Invoice generation failed for order %s",
+                str(oidv),
+            )
+
 
     # Send email only after a successful, committed status change.
     if status_changed and payload.status in _STATUS_COPY:
