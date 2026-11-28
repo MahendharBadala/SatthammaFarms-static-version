@@ -451,61 +451,184 @@ export function ProductList({ products, onEdit, onDelete, deletingIds, search = 
 
 export function OrdersTable({ orders, onUpdateStatus }) {
   const [q, setQ] = React.useState("");
-  if (orders.length === 0) return <div className="text-muted2 text-center py-16" data-testid="admin-orders">No orders yet.</div>;
+  const [downloadingInvoiceId, setDownloadingInvoiceId] = React.useState(null);
+
+  if (orders.length === 0) {
+    return (
+      <div className="text-muted2 text-center py-16" data-testid="admin-orders">
+        No orders yet.
+      </div>
+    );
+  }
+
   const STATUSES = ["pending", "confirmed", "packed", "shipped", "delivered", "cancelled"];
+
   const waLink = (o) => {
     const num = (o.phone || "").replace(/[^0-9]/g, "");
     return num ? `https://wa.me/${num.length === 10 ? "91" + num : num}` : null;
   };
+
+  const downloadInvoice = async (order) => {
+    if (downloadingInvoiceId) return;
+
+    setDownloadingInvoiceId(order.id);
+
+    try {
+      const response = await axios.get(
+        `${process.env.REACT_APP_BACKEND_URL}/api/admin/orders/${order.id}/invoice`,
+        {
+          responseType: "blob",
+          withCredentials: true,
+        }
+      );
+
+      const blob = new Blob([response.data], {
+        type: "application/pdf",
+      });
+
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+
+      link.href = url;
+      link.download = `${order.invoice_number || "Sales-Invoice"}.pdf`;
+
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+
+      window.URL.revokeObjectURL(url);
+    } catch (error) {
+      console.error("Invoice download failed:", error);
+      window.alert("Unable to download invoice. Please try again.");
+    } finally {
+      setDownloadingInvoiceId(null);
+    }
+  };
+
   const query = q.trim().toLowerCase();
+
   const filtered = query
-    ? orders.filter(o => `${o.customer_name || ""} ${o.user_email || ""} ${o.phone || ""} ${o.id} ${o.status || ""}`.toLowerCase().includes(query))
+    ? orders.filter(o =>
+        `${o.customer_name || ""} ${o.user_email || ""} ${o.phone || ""} ${o.id} ${o.status || ""}`
+          .toLowerCase()
+          .includes(query)
+      )
     : orders;
+
   return (
     <div>
-    <input
-      data-testid="admin-order-search"
-      type="text"
-      value={q}
-      onChange={e => setQ(e.target.value)}
-      placeholder="Search orders by customer, phone, order id or status…"
-      className="mb-4 w-full px-4 py-2.5 border border-edge rounded-full bg-white focus:outline-none focus:border-forest text-sm"
-    />
-    <div className="space-y-3" data-testid="admin-orders">
-      {filtered.length === 0 && <div className="text-muted2 text-center py-16">No orders match your search.</div>}
-      {filtered.map(o => (
-        <div key={o.id} className="card-earth p-5">
-          <div className="flex justify-between items-start flex-wrap gap-3">
-            <div>
-              <div className="text-xs text-muted2">{new Date(o.created_at).toLocaleString()} · Order {o.id.slice(-8).toUpperCase()}</div>
-              <div className="font-serif text-xl text-ink">{o.customer_name || o.user_email || o.phone}</div>
-              <div className="text-sm text-muted2">
-                {o.phone}
-                {waLink(o) && <> · <a href={waLink(o)} target="_blank" rel="noreferrer" className="text-forest hover:underline">WhatsApp</a></>}
-              </div>
-              <div className="text-sm text-muted2">{o.pincode ? `${o.pincode} · ` : ""}{o.address}</div>
-              {o.coupon && <div className="text-xs text-forest mt-1">Coupon {o.coupon.code} · − ₹{o.coupon.discount_amount}</div>}
-              {o.notes && <div className="text-xs text-muted2 mt-1">Notes: {o.notes}</div>}
-            </div>
-            <div className="text-right">
-              <div className="font-serif text-2xl text-forest">₹{o.total}</div>
-              <select
-                data-testid={`admin-order-status-${o.id}`}
-                value={o.status || "pending"}
-                onChange={e => onUpdateStatus(o.id, e.target.value)}
-                className="mt-1 px-3 py-1 rounded-full border border-edge bg-white text-sm focus:outline-none focus:border-forest"
-              >
-                {STATUSES.map(s => <option key={s} value={s}>{s.replace(/_/g, " ")}</option>)}
-              </select>
-            </div>
+      <input
+        data-testid="admin-order-search"
+        type="text"
+        value={q}
+        onChange={e => setQ(e.target.value)}
+        placeholder="Search orders by customer, phone, order id or status…"
+        className="mb-4 w-full px-4 py-2.5 border border-edge rounded-full bg-white focus:outline-none focus:border-forest text-sm"
+      />
+
+      <div className="space-y-3" data-testid="admin-orders">
+        {filtered.length === 0 && (
+          <div className="text-muted2 text-center py-16">
+            No orders match your search.
           </div>
-          <div className="mt-3 text-sm text-muted2">{o.items.map(i => `${i.name} × ${i.quantity}`).join(" · ")}</div>
-        </div>
-      ))}
-    </div>
+        )}
+
+        {filtered.map(o => (
+          <div key={o.id} className="card-earth p-5">
+            <div className="flex justify-between items-start flex-wrap gap-3">
+              <div>
+                <div className="text-xs text-muted2">
+                  {new Date(o.created_at).toLocaleString()} · Order {o.id.slice(-8).toUpperCase()}
+                </div>
+
+                <div className="font-serif text-xl text-ink">
+                  {o.customer_name || o.user_email || o.phone}
+                </div>
+
+                <div className="text-sm text-muted2">
+                  {o.phone}
+                  {waLink(o) && (
+                    <>
+                      {" · "}
+                      <a
+                        href={waLink(o)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-forest hover:underline"
+                      >
+                        WhatsApp
+                      </a>
+                    </>
+                  )}
+                </div>
+
+                <div className="text-sm text-muted2">
+                  {o.pincode ? `${o.pincode} · ` : ""}
+                  {o.address}
+                </div>
+
+                {o.coupon && (
+                  <div className="text-xs text-forest mt-1">
+                    Coupon {o.coupon.code} · − ₹{o.coupon.discount_amount}
+                  </div>
+                )}
+
+                {o.notes && (
+                  <div className="text-xs text-muted2 mt-1">
+                    Notes: {o.notes}
+                  </div>
+                )}
+              </div>
+
+              <div className="text-right">
+                <div className="font-serif text-2xl text-forest">
+                  ₹{o.total}
+                </div>
+
+                <select
+                  data-testid={`admin-order-status-${o.id}`}
+                  value={o.status || "pending"}
+                  onChange={e => onUpdateStatus(o.id, e.target.value)}
+                  className="mt-1 px-3 py-1 rounded-full border border-edge bg-white text-sm focus:outline-none focus:border-forest"
+                >
+                  {STATUSES.map(s => (
+                    <option key={s} value={s}>
+                      {s.replace(/_/g, " ")}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="mt-3 text-sm text-muted2">
+              {o.items.map(i => `${i.name} × ${i.quantity}`).join(" · ")}
+            </div>
+
+            {o.invoice_file_id && (
+              <div className="mt-4 pt-3 border-t border-edge flex items-center justify-between flex-wrap gap-2">
+                <div className="text-sm text-forest font-semibold">
+                  Invoice: {o.invoice_number || "Generated"}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => downloadInvoice(o)}
+                  disabled={downloadingInvoiceId === o.id}
+                  className="btn-primary px-4 py-2 text-sm disabled:opacity-50"
+                >
+                  {downloadingInvoiceId === o.id
+                    ? "Downloading..."
+                    : "📄 Download Invoice"}
+                </button>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
+
 
 export function PaymentSettingsPanel({ settings, onSave }) {
   const [form, setForm] = React.useState(settings || {});
