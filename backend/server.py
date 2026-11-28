@@ -487,6 +487,8 @@ class OrderConfirmIn(BaseModel):
 class OrderStatusIn(BaseModel):
     status: str  # pending | payment_pending_verification | paid | packed | shipped | delivered | cancelled
 
+class PaymentConfirmIn(BaseModel):
+    payment_method: str  # upi | cod | other
 # ---------------- Reviews ----------------
 
 class ReviewCreateIn(BaseModel):
