@@ -254,23 +254,15 @@ async def create_and_store_sales_invoice(order_id: ObjectId):
     if not order:
         raise HTTPException(status_code=404, detail="Order not found.")
 
-    # Prevent duplicate invoice generation
-    if order.get("invoice_file_id"):
-        return {
-            "invoice_number": order.get("invoice_number"),
-            "invoice_file_id": str(order["invoice_file_id"]),
-        }
-
     now = datetime.now(timezone.utc)
     stale_before = (
         now - timedelta(minutes=15)
     ).isoformat()
 
-    # Claim invoice generation; allow recovery of stale processing
+    # Claim invoice generation, including orders with existing invoices.
     claim = await db.orders.update_one(
         {
             "_id": order_id,
-            "invoice_file_id": {"$exists": False},
             "$or": [
                 {"invoice_generating": {"$ne": True}},
                 {"invoice_generating_at": {"$lt": stale_before}},
@@ -285,14 +277,6 @@ async def create_and_store_sales_invoice(order_id: ObjectId):
     )
 
     if claim.modified_count != 1:
-        current = await db.orders.find_one({"_id": order_id})
-
-        if current and current.get("invoice_file_id"):
-            return {
-                "invoice_number": current.get("invoice_number"),
-                "invoice_file_id": str(current["invoice_file_id"]),
-            }
-
         raise HTTPException(
             status_code=409,
             detail="Invoice generation is already in progress. Please retry shortly.",
@@ -303,7 +287,7 @@ async def create_and_store_sales_invoice(order_id: ObjectId):
     try:
         order = await db.orders.find_one({"_id": order_id})
 
-        # Reuse the invoice number if a previous attempt already allocated it
+        # Preserve the original invoice number.
         invoice_number = order.get("invoice_number")
 
         if not invoice_number:
@@ -325,6 +309,7 @@ async def create_and_store_sales_invoice(order_id: ObjectId):
             order = await db.orders.find_one({"_id": order_id})
             invoice_number = order["invoice_number"]
 
+        # Generate PDF using the latest order/payment information.
         pdf_bytes = build_sales_invoice_pdf(order, invoice_number)
 
         filename = f"{invoice_number}.pdf"
@@ -336,10 +321,11 @@ async def create_and_store_sales_invoice(order_id: ObjectId):
                 "order_id": str(order_id),
                 "invoice_number": invoice_number,
                 "document_type": "sales_invoice",
+                "regenerated_at": now.isoformat(),
             },
         )
 
-        await db.orders.update_one(
+        result = await db.orders.update_one(
             {
                 "_id": order_id,
                 "invoice_generating": True,
@@ -356,12 +342,23 @@ async def create_and_store_sales_invoice(order_id: ObjectId):
             },
         )
 
+        if result.modified_count != 1:
+            raise Exception("Could not update invoice reference in order.")
+
         return {
             "invoice_number": invoice_number,
             "invoice_file_id": str(uploaded_file_id),
         }
 
     except Exception:
+        if uploaded_file_id:
+            try:
+                await invoice_fs.delete(uploaded_file_id)
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Could not clean up incomplete invoice file."
+                )
+
         await db.orders.update_one(
             {"_id": order_id, "invoice_generating": True},
             {
@@ -2667,6 +2664,16 @@ async def admin_update_order_status(
 
         current_status = order.get("status", "pending")
 
+        # Pending orders must use the payment confirmation workflow.
+        if payload.status == "confirmed" and order.get("payment_status") != "paid":
+            raise HTTPException(
+                status_code=409,
+                detail="Please confirm payment before confirming this order."
+            )    
+
+
+        
+
         # WhatsApp order lifecycle. Payment is tracked independently.
         allowed_next = {
             "pending": {"confirmed", "cancelled"},
@@ -2881,6 +2888,26 @@ async def admin_confirm_order_payment(
                 "Invoice generation failed after payment confirmation for order %s",
                 str(oidv),
             )
+            
+    # Send the existing order-confirmation email after successful payment.
+    if payment_confirmed and "confirmed" in _STATUS_COPY:
+        order = await db.orders.find_one({"_id": oidv})
+        buyer_email = (order or {}).get("user_email", "")
+
+        if buyer_email:
+            subj, msg = _STATUS_COPY["confirmed"]
+
+            html = (
+                f"<div style='font-family:Manrope,sans-serif;max-width:520px;margin:0 auto;padding:24px;background:#F9F6F0;border-radius:12px'>"
+                f"<div style='font-size:12px;letter-spacing:.2em;color:#C5684B'>SATTHAMMA FARMS</div>"
+                f"<h1 style='font-family:Georgia,serif;color:#2C4C3B'>{subj}</h1>"
+                f"<p>Order <b>{str(oidv)[-8:].upper()}</b> · Total <b style='color:#2C4C3B'>₹{order.get('total',0)}</b></p>"
+                f"<p>{msg}</p>"
+                f"<p style='font-family:Georgia,serif;font-style:italic;color:#C5684B'>\"prathiokkari intaa, nanyamaina panta\"</p></div>"
+            )
+
+            _send_email(buyer_email, subj, html, plain=msg)
+
 
     return {
         "ok": True,
