@@ -656,13 +656,41 @@ const tabs = [
   </div>
 )}
       
-      {tab === "orders" && <OrdersTable orders={orders} onUpdateStatus={async (id, status) => {
-        try {
-          await axios.put(`${API}/admin/orders/${id}/status`, { status });
-          toast.success(`Order marked ${status.replace(/_/g, " ")}`);
-          load();
-        } catch (e) { toast.error(e?.response?.data?.detail || "Failed"); }
-      }} />}
+    {tab === "orders" && (
+      <OrdersTable
+        orders={orders}
+        onUpdateStatus={async (id, status) => {
+          try {
+            await axios.put(`${API}/admin/orders/${id}/status`, { status });
+            toast.success(`Order marked ${status.replace(/_/g, " ")}`);
+            await load();
+          } catch (e) {
+            toast.error(e?.response?.data?.detail || "Failed");
+          }
+        }}
+        onConfirmPayment={async (id, paymentMethod) => {
+          try {
+            const response = await axios.put(
+              `${API}/admin/orders/${id}/confirm-payment`,
+              { payment_method: paymentMethod }
+            );
+
+            toast.success(
+              response.data.invoice_generated
+                ? "Payment confirmed and invoice generated!"
+                : "Payment confirmed. Invoice generation needs attention."
+            );
+
+            await load();
+          } catch (e) {
+            toast.error(
+              e?.response?.data?.detail || "Payment confirmation failed"
+            );
+            throw e;
+          }
+        }}
+      />
+    )}
       
     {tab === "reviews" && (
   <ReviewsManager
