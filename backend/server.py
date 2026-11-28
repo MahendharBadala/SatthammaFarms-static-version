@@ -250,6 +250,8 @@ def build_sales_invoice_pdf(order: dict, invoice_number: str) -> bytes:
 # Generate and save one Sales Invoice per confirmed order
 async def create_and_store_sales_invoice(order_id: ObjectId):
     order = await db.orders.find_one({"_id": order_id})
+    # Keep the previous invoice ID for cleanup after successful replacement.
+    previous_file_id = order.get("invoice_file_id")
 
     if not order:
         raise HTTPException(status_code=404, detail="Order not found.")
@@ -344,6 +346,26 @@ async def create_and_store_sales_invoice(order_id: ObjectId):
 
         if result.modified_count != 1:
             raise Exception("Could not update invoice reference in order.")
+
+        # Delete the outdated PDF only after the new invoice is safely saved.
+        if previous_file_id and str(previous_file_id) != str(uploaded_file_id):
+            try:
+                await invoice_fs.delete(
+                    ObjectId(str(previous_file_id))
+                )
+
+                logging.getLogger(__name__).info(
+                    "Deleted outdated invoice PDF %s for order %s",
+                    str(previous_file_id),
+                    str(order_id),
+                )
+
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Could not delete outdated invoice PDF %s for order %s",
+                    str(previous_file_id),
+                    str(order_id),
+                )
 
         return {
             "invoice_number": invoice_number,
