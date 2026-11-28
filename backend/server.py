@@ -2775,6 +2775,122 @@ async def admin_update_order_status(
         "status": payload.status
     }
     
+@api.put("/admin/orders/{oid}/confirm-payment")
+async def admin_confirm_order_payment(
+    oid: str,
+    payload: PaymentConfirmIn,
+    _admin: dict = Depends(get_admin_user)
+):
+    payment_method = (payload.payment_method or "").strip().lower()
+
+    allowed_methods = {"upi", "cod", "other"}
+
+    if payment_method not in allowed_methods:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid payment method. Choose upi, cod or other."
+        )
+
+    try:
+        oidv = ObjectId(oid)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid order id"
+        ) from exc
+
+    now = datetime.now(timezone.utc).isoformat()
+
+    async def transaction_callback(session):
+        order = await db.orders.find_one(
+            {"_id": oidv},
+            session=session,
+        )
+
+        if not order:
+            raise HTTPException(
+                status_code=404,
+                detail="Order not found"
+            )
+
+        current_status = order.get("status", "pending")
+
+        if current_status != "pending":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot confirm payment for an order with status: {current_status}"
+            )
+
+        if order.get("payment_status") == "paid":
+            raise HTTPException(
+                status_code=409,
+                detail="Payment has already been confirmed."
+            )
+
+        if order.get("inventory_restored") is True:
+            raise HTTPException(
+                status_code=409,
+                detail="This order's inventory has already been restored."
+            )
+
+        # Deduct inventory using the existing inventory logic.
+        await deduct_order_inventory(
+            oidv,
+            order,
+            session=session,
+        )
+
+        result = await db.orders.update_one(
+            {
+                "_id": oidv,
+                "status": "pending",
+            },
+            {
+                "$set": {
+                    "payment_method": payment_method,
+                    "payment_status": "paid",
+                    "payment_paid_at": now,
+                    "status": "confirmed",
+                    "status_confirmed_at": now,
+                }
+            },
+            session=session,
+        )
+
+        if result.modified_count != 1:
+            raise HTTPException(
+                status_code=409,
+                detail="Order changed. Please refresh and try again."
+            )
+
+        return True
+
+    async with await client.start_session() as session:
+        payment_confirmed = await session.with_transaction(
+            transaction_callback
+        )
+
+    invoice_generated = False
+
+    if payment_confirmed:
+        try:
+            await create_and_store_sales_invoice(oidv)
+            invoice_generated = True
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "Invoice generation failed after payment confirmation for order %s",
+                str(oidv),
+            )
+
+    return {
+        "ok": True,
+        "payment_status": "paid",
+        "payment_method": payment_method,
+        "status": "confirmed",
+        "invoice_generated": invoice_generated,
+    }
+
+
 
 # --- Coupons ---
 def _coupon_to_out(c: dict) -> dict:
