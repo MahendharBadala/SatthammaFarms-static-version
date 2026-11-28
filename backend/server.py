@@ -2233,7 +2233,44 @@ async def download_sales_invoice(
         },
     )
 
+@api.get("/admin/invoices/orphans")
+async def find_orphan_invoices(
+    _admin: dict = Depends(get_admin_user)
+):
+    # Collect all invoice file IDs currently referenced by orders.
+    referenced_ids = set()
 
+    async for order in db.orders.find(
+        {"invoice_file_id": {"$exists": True, "$ne": None}},
+        {"invoice_file_id": 1},
+    ):
+        file_id = order.get("invoice_file_id")
+
+        if file_id:
+            referenced_ids.add(str(file_id))
+
+    # Scan all PDF metadata stored in the GridFS invoices bucket.
+    orphan_files = []
+
+    async for file_doc in db["invoices.files"].find({}):
+        if str(file_doc["_id"]) not in referenced_ids:
+            orphan_files.append({
+                "file_id": str(file_doc["_id"]),
+                "filename": file_doc.get("filename"),
+                "upload_date": (
+                    file_doc.get("uploadDate").isoformat()
+                    if file_doc.get("uploadDate")
+                    else None
+                ),
+                "length_bytes": file_doc.get("length", 0),
+            })
+
+    return {
+        "total_stored_files": await db["invoices.files"].count_documents({}),
+        "total_referenced_files": len(referenced_ids),
+        "total_orphan_files": len(orphan_files),
+        "orphan_files": orphan_files,
+    }
 
 
 @api.get("/admin/orders")
