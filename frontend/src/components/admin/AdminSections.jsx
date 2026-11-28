@@ -449,23 +449,35 @@ export function ProductList({ products, onEdit, onDelete, deletingIds, search = 
   );
 }
 
-export function OrdersTable({ orders, onUpdateStatus }) {
+export function OrdersTable({
+  orders,
+  onUpdateStatus,
+  onConfirmPayment,
+}) {
   const [q, setQ] = React.useState("");
+  const [paymentOrder, setPaymentOrder] = React.useState(null);
+  const [paymentMethod, setPaymentMethod] = React.useState("upi");
+  const [confirmingId, setConfirmingId] = React.useState(null);
   const [downloadingInvoiceId, setDownloadingInvoiceId] = React.useState(null);
-
-  if (orders.length === 0) {
-    return (
-      <div className="text-muted2 text-center py-16" data-testid="admin-orders">
-        No orders yet.
-      </div>
-    );
-  }
 
   const STATUSES = ["pending", "confirmed", "packed", "shipped", "delivered", "cancelled"];
 
   const waLink = (o) => {
     const num = (o.phone || "").replace(/[^0-9]/g, "");
     return num ? `https://wa.me/${num.length === 10 ? "91" + num : num}` : null;
+  };
+
+  const confirmPayment = async () => {
+    if (!paymentOrder || confirmingId) return;
+
+    setConfirmingId(paymentOrder.id);
+
+    try {
+      await onConfirmPayment(paymentOrder.id, paymentMethod);
+      setPaymentOrder(null);
+    } finally {
+      setConfirmingId(null);
+    }
   };
 
   const downloadInvoice = async (order) => {
@@ -476,19 +488,14 @@ export function OrdersTable({ orders, onUpdateStatus }) {
     try {
       const response = await axios.get(
         `${process.env.REACT_APP_BACKEND_URL}/api/admin/orders/${order.id}/invoice`,
-        {
-          responseType: "blob",
-          withCredentials: true,
-        }
+        { responseType: "blob" }
       );
 
-      const blob = new Blob([response.data], {
-        type: "application/pdf",
-      });
+      const url = window.URL.createObjectURL(
+        new Blob([response.data], { type: "application/pdf" })
+      );
 
-      const url = window.URL.createObjectURL(blob);
       const link = document.createElement("a");
-
       link.href = url;
       link.download = `${order.invoice_number || "Sales-Invoice"}.pdf`;
 
@@ -499,19 +506,26 @@ export function OrdersTable({ orders, onUpdateStatus }) {
       window.URL.revokeObjectURL(url);
     } catch (error) {
       console.error("Invoice download failed:", error);
-      window.alert("Unable to download invoice. Please try again.");
+      window.alert("Unable to download invoice.");
     } finally {
       setDownloadingInvoiceId(null);
     }
   };
+
+  if (orders.length === 0) {
+    return (
+      <div className="text-muted2 text-center py-16" data-testid="admin-orders">
+        No orders yet.
+      </div>
+    );
+  }
 
   const query = q.trim().toLowerCase();
 
   const filtered = query
     ? orders.filter(o =>
         `${o.customer_name || ""} ${o.user_email || ""} ${o.phone || ""} ${o.id} ${o.status || ""}`
-          .toLowerCase()
-          .includes(query)
+          .toLowerCase().includes(query)
       )
     : orders;
 
@@ -523,18 +537,13 @@ export function OrdersTable({ orders, onUpdateStatus }) {
         value={q}
         onChange={e => setQ(e.target.value)}
         placeholder="Search orders by customer, phone, order id or status…"
-        className="mb-4 w-full px-4 py-2.5 border border-edge rounded-full bg-white focus:outline-none focus:border-forest text-sm"
+        className="mb-4 w-full px-4 py-2.5 border border-edge rounded-full bg-white text-sm"
       />
 
       <div className="space-y-3" data-testid="admin-orders">
-        {filtered.length === 0 && (
-          <div className="text-muted2 text-center py-16">
-            No orders match your search.
-          </div>
-        )}
-
         {filtered.map(o => (
           <div key={o.id} className="card-earth p-5">
+
             <div className="flex justify-between items-start flex-wrap gap-3">
               <div>
                 <div className="text-xs text-muted2">
@@ -550,12 +559,7 @@ export function OrdersTable({ orders, onUpdateStatus }) {
                   {waLink(o) && (
                     <>
                       {" · "}
-                      <a
-                        href={waLink(o)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-forest hover:underline"
-                      >
+                      <a href={waLink(o)} target="_blank" rel="noreferrer" className="text-forest hover:underline">
                         WhatsApp
                       </a>
                     </>
@@ -563,8 +567,7 @@ export function OrdersTable({ orders, onUpdateStatus }) {
                 </div>
 
                 <div className="text-sm text-muted2">
-                  {o.pincode ? `${o.pincode} · ` : ""}
-                  {o.address}
+                  {o.pincode ? `${o.pincode} · ` : ""}{o.address}
                 </div>
 
                 {o.coupon && (
@@ -589,7 +592,7 @@ export function OrdersTable({ orders, onUpdateStatus }) {
                   data-testid={`admin-order-status-${o.id}`}
                   value={o.status || "pending"}
                   onChange={e => onUpdateStatus(o.id, e.target.value)}
-                  className="mt-1 px-3 py-1 rounded-full border border-edge bg-white text-sm focus:outline-none focus:border-forest"
+                  className="mt-1 px-3 py-1 rounded-full border border-edge bg-white text-sm"
                 >
                   {STATUSES.map(s => (
                     <option key={s} value={s}>
@@ -603,6 +606,26 @@ export function OrdersTable({ orders, onUpdateStatus }) {
             <div className="mt-3 text-sm text-muted2">
               {o.items.map(i => `${i.name} × ${i.quantity}`).join(" · ")}
             </div>
+
+            {o.payment_status && (
+              <div className="mt-2 text-sm text-muted2">
+                Payment: <strong>{o.payment_status.replace(/_/g, " ")}</strong>
+                {o.payment_method && ` · ${o.payment_method.toUpperCase()}`}
+              </div>
+            )}
+
+            {o.status === "pending" && o.payment_status !== "paid" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPaymentOrder(o);
+                  setPaymentMethod("upi");
+                }}
+                className="btn-primary mt-4 px-4 py-2 text-sm"
+              >
+                Mark Paid
+              </button>
+            )}
 
             {o.invoice_file_id && (
               <div className="mt-4 pt-3 border-t border-edge flex items-center justify-between flex-wrap gap-2">
@@ -625,9 +648,61 @@ export function OrdersTable({ orders, onUpdateStatus }) {
           </div>
         ))}
       </div>
+
+      {paymentOrder && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl p-6 w-full max-w-md shadow-xl">
+
+            <h3 className="font-serif text-2xl text-ink">
+              Confirm Payment
+            </h3>
+
+            <p className="text-sm text-muted2 mt-2">
+              Order {paymentOrder.id.slice(-8).toUpperCase()}
+              {" · "}₹{paymentOrder.total}
+            </p>
+
+            <label className="block text-sm font-semibold text-ink mt-5 mb-2">
+              Mode of Payment
+            </label>
+
+            <select
+              value={paymentMethod}
+              onChange={e => setPaymentMethod(e.target.value)}
+              className="w-full px-4 py-3 border border-edge rounded-lg bg-white"
+            >
+              <option value="upi">UPI</option>
+              <option value="cod">Cash on Delivery</option>
+              <option value="other">Other</option>
+            </select>
+
+            <div className="flex gap-3 mt-6">
+              <button
+                type="button"
+                onClick={() => setPaymentOrder(null)}
+                disabled={!!confirmingId}
+                className="btn-outline flex-1"
+              >
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                onClick={confirmPayment}
+                disabled={!!confirmingId}
+                className="btn-primary flex-1"
+              >
+                {confirmingId ? "Processing..." : "Confirm Payment"}
+              </button>
+            </div>
+
+          </div>
+        </div>
+      )}
     </div>
   );
 }
+
 
 
 export function PaymentSettingsPanel({ settings, onSave }) {
